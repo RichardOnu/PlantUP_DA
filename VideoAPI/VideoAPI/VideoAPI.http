@@ -1,0 +1,6 @@
+@VideoAPI_HostAddress = http://localhost:5079
+
+GET {{VideoAPI_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

@@ -1,0 +1,24 @@
+// Test Message & Not used code
+// 3️⃣ Nachrichtenempfang einrichten
+//mqttClient.ApplicationMessageReceivedAsync += e =>
+//{
+//    Console.WriteLine("Nachricht empfangen:");
+//    Console.WriteLine($"  Topic: {e.ApplicationMessage.Topic}");
+//    Console.WriteLine($"  Inhalt: {Encoding.UTF8.GetString(e.ApplicationMessage.Payload.ToArray())}");
+//    return Task.CompletedTask;
+//};
+
+
+//Console.WriteLine($"📡 Abonniert: {topic}");
+
+//// 6️⃣ Nachricht veröffentlichen
+//var message = new MqttApplicationMessageBuilder()
+//    .WithTopic(topic)
+//    .WithPayload("25.7°C")
+//    .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+//    .Build();
+
+//await mqttClient.PublishAsync(message, CancellationToken.None);
+//Console.WriteLine("📤 Nachricht gesendet!");
+
+//Console.WriteLine("\nDrücke ENTER zum Beenden...");

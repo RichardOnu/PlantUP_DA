@@ -1,0 +1,39 @@
+# ASP.NET
+bin/
+obj/
+wwwroot/
+# User-specific files
+.vs/
+.vscode/
+.idea/
+
+# React Native
+node_modules/
+npm-debug.log
+yarn-error.log
+.env*
+
+# Visual Studio for Mac
+.vscode/
+.idea/
+
+# JetBrains Rider
+.idea/
+
+# Windows Installer Files
+*.cab
+*.msi
+*.msm
+*.msp
+
+# macOS
+.DS_Store
+
+# Windows
+Thumbs.db
+
+# Logs
+*.log
+
+# npm
+package-lock.json
