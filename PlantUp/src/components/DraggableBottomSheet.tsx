@@ -3,8 +3,11 @@ import { View, Dimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
 import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
+import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+
+
 
 type BottomSheetProps = {
   children?: React.ReactNode;
@@ -18,6 +21,13 @@ export default function DraggableBottomSheet({
   maxHeight = 0.9,
 }: BottomSheetProps) {
   const { theme } = useUnistyles();
+  let tabBarHeight = 0;
+  try {
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    tabBarHeight = useBottomTabBarHeight();
+  } catch (error) {
+    tabBarHeight = 80;
+  }
   // BERECHNUNG DER GRENZEN (Prozentual)
   const START_Y = -SCREEN_HEIGHT * initialHeight;
   const MAX_Y = -SCREEN_HEIGHT * maxHeight;
@@ -56,7 +66,7 @@ export default function DraggableBottomSheet({
   });
 
   return (
-    <Animated.View style={[styles.bottomSheetContainer, rBottomSheetStyle]}>
+    <Animated.View style={[styles.bottomSheetContainer, rBottomSheetStyle, { paddingBottom: tabBarHeight }]}>
       {/* 1. Der Griff (GestureDetector) */}
       <GestureDetector gesture={gesture}>
         <View style={styles.lineWrapper}>
@@ -65,7 +75,7 @@ export default function DraggableBottomSheet({
       </GestureDetector>
 
       {/* 2. Der Inhalt (Frei für ScrollView) */}
-      <View style={styles.contentContainer}>{children}</View>
+      <View style={[styles.contentContainer, { marginBottom: tabBarHeight }]}>{children}</View>
     </Animated.View>
   );
 }
@@ -83,6 +93,8 @@ const styles = StyleSheet.create((theme) => ({
     shadowOpacity: 0.1,
     shadowRadius: 5,
     elevation: 10,
+
+
   },
   lineWrapper: {
     width: '100%',
@@ -99,6 +111,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   contentContainer: {
     flex: 1,
-    marginBottom: 100,
+
   },
 }));

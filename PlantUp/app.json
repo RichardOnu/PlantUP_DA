@@ -5,7 +5,10 @@
     "version": "1.0.0",
     "newArchEnabled": true,
     "scheme": "plantup",
-    "platforms": ["ios", "android"],
+    "platforms": [
+      "ios",
+      "android"
+    ],
     "web": {
       "favicon": "./assets/images/icon.png"
     },
@@ -26,12 +29,17 @@
             "backgroundColor": "#000000"
           }
         }
-      ]
+      ],
+      "expo-video",
+      "react-native-compressor",
+      "expo-asset"
     ],
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "userInterfaceStyle": "automatic",
-    "assetBundlePatterns": ["**/*"],
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
       "supportsTablet": true
     },
@@ -40,7 +48,13 @@
         "foregroundImage": "./assets/images/icon.png",
         "backgroundColor": "#ffffff"
       },
-      "package": "com.abehari.PlantUp"
+      "package": "com.abehari.PlantUp",
+      "statusBar": {
+        "translucent": true,
+        "backgroundColor": "#00000000",
+        "style": "light",
+        "hidden": true
+      }
     }
   }
 }

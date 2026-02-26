@@ -24,10 +24,18 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
+import * as VideoThumbnails from 'expo-video-thumbnails';
+import { Video as Compressor } from 'react-native-compressor';
+import Video from 'react-native-video';
+import DraggableBottomSheet from '~/components/DraggableBottomSheet';
+import SensorDisplayCard from '~/components/SensorDisplayCard';
 
 import { db } from '../../../utils/supabase';
+import { useUserStore } from '../../../stores/UserStore';
+import { playSound } from '~/utils/SoundManager';
 
-const { height } = Dimensions.get('window');
+
+const { height, width } = Dimensions.get('window');
 
 // Limit: 50 MB (Damit auch Videos passen)
 const MAX_SIZE = 50 * 1024 * 1024;
@@ -37,11 +45,15 @@ export default function CreatePostScreen() {
   const navigation = useNavigation();
   const scrollViewRef = useRef(null);
 
+  const { user, profile } = useUserStore();
+
   // --- STATE ---
   const [caption, setCaption] = useState('');
-  const [username, setUsername] = useState('Loading...');
-  const [userId, setUserId] = useState<string | null>(null);
+  // Use profile username or fallback
+  const username = profile?.username || 'Loading...';
+  const userId = user?.id; // derived from store
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState(0);
 
   // Modal State
   const [showAttachmentMenu, setShowAttachmentMenu] = useState(false);
@@ -53,32 +65,34 @@ export default function CreatePostScreen() {
     mimeType?: string;
     name?: string;
     sensorData?: any;
+    thumbnailUri?: string; // New field for thumbnail
   } | null>(null);
 
-  const profileImage = require('../../../../assets/images/Profilbild.png');
+  const [fullScreenImage, setFullScreenImage] = useState<string | null>(null);
 
-  // 1. USER LADEN
-  useEffect(() => {
-    const fetchUser = async () => {
-      const {
-        data: { user },
-      } = await db.public.auth.getUser();
-      if (user) {
-        setUserId(user.id);
-        const { data } = await db.user.from('Users').select('username').eq('id', user.id).single();
-        if (data) setUsername(data.username);
-      }
-    };
-    fetchUser();
-  }, []);
+  // Video Playback State
+  const [isVideoPaused, setIsVideoPaused] = useState(true);
+
+  // --- SENSOR SELECTION STATE ---
+  const [showSensorSelection, setShowSensorSelection] = useState(false);
+  const [selectionStep, setSelectionStep] = useState<'plants' | 'records'>('plants');
+  const [plants, setPlants] = useState<any[]>([]);
+  const [selectedPlant, setSelectedPlant] = useState<any>(null);
+  const [sensorRecords, setSensorRecords] = useState<any[]>([]);
+  const [fetchingSensorData, setFetchingSensorData] = useState(false);
+
+  // Profile Image Logic with Fallback
+  const profileImage = profile?.profile_image
+    ? { uri: profile.profile_image }
+    : require('../../../../assets/images/Profilbild.jpg');
 
   const closeMenu = () => setShowAttachmentMenu(false);
 
   // --- FUNKTION: FOTO & VIDEO AUSWÄHLEN ---
-  const pickMedia = async () => {
+  const pickMedia = async (mediaType: ImagePicker.MediaTypeOptions = ImagePicker.MediaTypeOptions.All) => {
     closeMenu();
     const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      mediaTypes: mediaType,
       quality: 0.7,
       videoMaxDuration: 60,
       allowsEditing: true,
@@ -92,11 +106,23 @@ export default function CreatePostScreen() {
         return;
       }
 
+      let thumbnailUri = undefined;
+      // If we picked a video, generate thumbnail (or if we picked 'All' and got a video)
+      if (asset.type === 'video') {
+        try {
+          const { uri } = await VideoThumbnails.getThumbnailAsync(asset.uri);
+          thumbnailUri = uri;
+        } catch (e) {
+          console.warn('Could not generate thumbnail', e);
+        }
+      }
+
       setMedia({
         uri: asset.uri,
         type: asset.type === 'video' ? 'video' : 'image',
-        mimeType: asset.type === 'video' ? 'video/mp4' : 'image/jpeg',
+        mimeType: asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
         name: asset.fileName || `upload.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+        thumbnailUri,
       });
     }
   };
@@ -132,43 +158,126 @@ export default function CreatePostScreen() {
 
   // --- FUNKTION: SENSOR DATEN ---
   const attachSensorData = async () => {
+    console.log('[CreatePost] attachSensorData started. UserID:', userId);
     closeMenu();
-    if (!userId) return;
-    setLoading(true);
+    if (!userId) {
+      console.log('[CreatePost] No User ID found.');
+      return;
+    }
+    setFetchingSensorData(true);
     try {
-      const { data: plants } = await db.social
+      console.log('[CreatePost] Fetching plants from db.social.Plants...');
+      // User requested "user table" for plants
+      const { data: userPlants, error } = await db.social
         .from('Plants')
         .select('id, nickname')
-        .eq('user_id', userId)
-        .limit(1);
-      if (!plants?.length) {
-        Alert.alert('No Plants', 'Add a plant first.');
+        .eq('user_id', userId);
+
+      if (error) {
+        console.error('[CreatePost] Error fetching plants:', error);
+        throw error;
+      }
+
+      console.log('[CreatePost] Fetched plants:', userPlants);
+
+      if (!userPlants || userPlants.length === 0) {
+        console.log('[CreatePost] No plants found.');
+        Alert.alert('No Plants', 'You haven\'t added any plants yet.');
         return;
       }
 
-      const { data: reading } = await db.micro
-        .from('Controllers')
-        .select('*')
-        .eq('plant_id', plants[0].id)
-        .order('time', { ascending: false })
-        .limit(1)
-        .single();
-
-      if (reading) {
-        setMedia({
-          uri: '',
-          type: 'sensor',
-          name: `${plants[0].nickname} Status`,
-          sensorData: reading,
-        });
-      } else {
-        Alert.alert('No Data', 'No sensor data found.');
-      }
+      // Initialize plants with empty records and collapsed state
+      const initializedPlants = userPlants.map(p => ({ ...p, records: [], expanded: false, loadingRecords: false }));
+      setPlants(initializedPlants);
+      setShowSensorSelection(true);
     } catch (e) {
-      console.log(e);
+      console.error('[CreatePost] Exception in attachSensorData:', e);
+      Alert.alert('Error', 'Could not load your plants.');
     } finally {
-      setLoading(false);
+      setFetchingSensorData(false);
     }
+  };
+
+  const togglePlantExpansion = async (plantIndex: number) => {
+    console.log('[CreatePost] Toggling expansion for plant index:', plantIndex);
+    const plant = plants[plantIndex];
+    console.log('[CreatePost] Plant info:', plant);
+
+    // Create a new copy of plants to avoid direct mutation
+    const newPlants = plants.map((p, i) => i === plantIndex ? { ...p } : p);
+
+    // If collapsing, just toggle off
+    if (plant.expanded) {
+      console.log('[CreatePost] Collapsing plant.');
+      newPlants[plantIndex].expanded = false;
+      setPlants(newPlants);
+      return;
+    }
+
+    // Toggle ON immediately so UI feels responsive (will show loading spinner)
+    newPlants[plantIndex].expanded = true;
+
+    // If no records yet, we need to fetch
+    if (!plant.records || plant.records.length === 0) {
+      console.log('[CreatePost] Fetching records for plant ID:', plant.id);
+      newPlants[plantIndex].loadingRecords = true;
+      setPlants(newPlants); // Update UI to show loading spinner
+
+      try {
+        const { data: records, error } = await db.micro
+          .from('Controllers')
+          .select('*')
+          .eq('plant_id', plant.id)
+          .order('time', { ascending: false })
+          .limit(10);
+
+        if (error) {
+          console.error('[CreatePost] Error fetching Controller records:', error);
+          throw error;
+        }
+
+        console.log('[CreatePost] Fetched records:', records);
+
+        // UPDATE STATE AGAIN with fetched records
+        // IMPORTANT: We need to get the latest state or just reuse our local copy if we assume no other race conditions
+        // For safety in this simple case, we update our local copy and set it.
+        // We need to re-copy potentially if other plants changed, but usually only one action happens at a time here.
+        // Better: use function update or just update the index of current state if possible, but map is safer.
+
+        setPlants(currentPlants => {
+          const updated = [...currentPlants];
+          updated[plantIndex] = {
+            ...updated[plantIndex],
+            loadingRecords: false,
+            records: records || []
+          };
+          return updated;
+        });
+
+      } catch (e) {
+        console.error('[CreatePost] Exception fetching records:', e);
+        Alert.alert('Error', 'Could not load records.');
+
+        setPlants(currentPlants => {
+          const updated = [...currentPlants];
+          updated[plantIndex] = { ...updated[plantIndex], loadingRecords: false };
+          return updated;
+        });
+      }
+    } else {
+      // Records already exist, just set state from earlier toggle
+      setPlants(newPlants);
+    }
+  };
+
+  const selectSensorRecord = (plant: any, record: any) => {
+    setMedia({
+      uri: '',
+      type: 'sensor',
+      name: `${plant.nickname} Status`,
+      sensorData: { ...record, nickname: plant.nickname },
+    });
+    setShowSensorSelection(false);
   };
 
   // --- HAUPTFUNKTION: POSTEN ---
@@ -179,6 +288,9 @@ export default function CreatePostScreen() {
     }
 
     setLoading(true);
+    setProgress(0);
+    // Keep track of uploaded files to delete them if something fails
+    const uploadedPaths: string[] = [];
 
     try {
       let finalUrl = null;
@@ -198,31 +310,118 @@ export default function CreatePostScreen() {
         const fileName = `${Date.now()}.${ext}`;
         const filePath = `${userId}/${fileName}`;
 
-        const uploadUrl = `${supabaseUrl}/storage/v1/object/post-media/${filePath}`;
+        // 1. COMPRESSION & UPLOAD MAIN MEDIA
+        let uploadUri = media.uri;
 
-        const uploadResult = await FileSystem.uploadAsync(uploadUrl, media.uri, {
-          httpMethod: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': media.mimeType || 'application/octet-stream',
-          },
-          uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-        });
+        if (media.type === 'video') {
+          try {
+            console.log('Compressing video...');
+            const compressedUri = await Compressor.compress(
+              media.uri,
+              {
+                compressionMethod: 'auto',
+                minimumFileSizeForCompress: 2, // MB
+                getCancellationId: (cancellationId: string) => console.log('compression id', cancellationId),
+              },
+              (progress: number) => {
+                // Map 0-1 to 0-40%
+                setProgress(Math.round(progress * 40));
+              }
+            );
 
-        if (uploadResult.status !== 200) {
-          console.log('Upload error:', uploadResult.body);
-          throw new Error('Upload failed: ' + uploadResult.body);
+            // Strip file:// prefix if compressor returns it on some versions/platforms (safety check)
+            uploadUri = compressedUri.startsWith('file://') ? compressedUri : `file://${compressedUri}`;
+            console.log('Compression success. New URI:', uploadUri);
+          } catch (e) {
+            console.warn('Compression failed, falling back to original file:', e);
+          }
         }
 
-        const { data } = db.public.storage.from('post-media').getPublicUrl(filePath);
-        finalUrl = data.publicUrl;
+        const uploadUrl = `${supabaseUrl}/storage/v1/object/post-media/${filePath}`;
+
+        console.log('Uploading media to:', uploadUrl);
+
+        // Upload Task for Progress (40% -> 100%)
+        const uploadTask = FileSystem.createUploadTask(
+          uploadUrl,
+          uploadUri,
+          {
+            httpMethod: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': media.mimeType || 'application/octet-stream',
+            },
+            uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+          },
+          (data) => {
+            const { totalBytesSent, totalBytesExpectedToSend } = data;
+            const uploadPercentage = totalBytesSent / totalBytesExpectedToSend;
+            // Map 0-1 to 40-100
+            const totalProgress = 40 + Math.round(uploadPercentage * 60);
+            setProgress(totalProgress);
+          }
+        );
+
+        const uploadResult = await uploadTask.uploadAsync();
+
+        if (!uploadResult || uploadResult.status !== 200) {
+          console.log('Upload error (Main):', uploadResult?.body);
+          throw new Error('Upload failed: ' + uploadResult?.body);
+        }
+        uploadedPaths.push(filePath);
+
+        // const { data } = db.public.storage.from('post-media').getPublicUrl(filePath);
+        // finalUrl = data.publicUrl;
+
+        // Save ONLY the filename/path to DB, not full URL
+        finalUrl = filePath;
         finalType = media.type;
+
+        // 2. If Video -> Generate & Upload Thumbnail
+        if (media.type === 'video') {
+          try {
+            console.log('Generating thumbnail...');
+            // Use uploaded URI (compressed) for thumbnail to be consistent, or original (doesn't matter much for 1 frame)
+            const { uri: thumbUri } = await VideoThumbnails.getThumbnailAsync(uploadUri, {
+              time: 0, // 0ms = first frame
+            });
+
+            const thumbName = fileName.replace(`.${ext}`, '.png');
+            const thumbPath = `${userId}/${thumbName}`;
+            const thumbUploadUrl = `${supabaseUrl}/storage/v1/object/post-media/${thumbPath}`;
+
+            console.log('Uploading thumbnail to:', thumbUploadUrl);
+            const thumbResult = await FileSystem.uploadAsync(thumbUploadUrl, thumbUri, {
+              httpMethod: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'image/png',
+              },
+              uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+            });
+
+            if (thumbResult.status === 200) {
+              uploadedPaths.push(thumbPath);
+            } else {
+              console.warn('Thumbnail upload failed, but proceeding with video.', thumbResult.body);
+            }
+          } catch (err) {
+            console.warn('Thumbnail generation failed:', err);
+          }
+        }
       } else if (media && media.type === 'sensor') {
-        finalType = 'sensor';
+        // Use 'sensorData' to match other screens (FeedCard, FeedPostDetail)
+        finalType = 'sensorData';
         const d = media.sensorData;
+        // Keep the visible caption nice
         finalCaption += `\n\n🌿 Status:\n🌡️ ${d.temperature}°C | 💧 ${d.soil_moisture}%`;
+
+        // Append hidden data marker for parsing
+        const SENSOR_MARKER = '|||SENSOR_DATA|||';
+        finalCaption += SENSOR_MARKER + JSON.stringify(d);
       }
 
+      // 3. Create DB Entry
       const { error } = await db.social.from('Posts').insert({
         user_id: userId,
         caption: finalCaption,
@@ -235,6 +434,7 @@ export default function CreatePostScreen() {
 
       if (error) throw error;
 
+      playSound('confirm');
       Alert.alert('Success', 'Post created!');
 
       // >>> RESET HERE <<<
@@ -243,6 +443,25 @@ export default function CreatePostScreen() {
     } catch (e: any) {
       console.error('Post Error:', e);
       Alert.alert('Error', e.message || 'Network request failed');
+
+      // --- CLEANUP LOGIC ---
+      if (uploadedPaths.length > 0) {
+        console.log('Cleaning up orphaned files:', uploadedPaths);
+        try {
+          // Attempt to delete the files from storage
+          const { error: removeError } = await db.public.storage
+            .from('post-media')
+            .remove(uploadedPaths);
+
+          if (removeError) {
+            console.error('Cleanup failed:', removeError);
+          } else {
+            console.log('Cleanup successful.');
+          }
+        } catch (cleanupErr) {
+          console.error('Cleanup exception:', cleanupErr);
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -250,7 +469,7 @@ export default function CreatePostScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" />
+
 
       {/* FIXED BACKGROUND */}
       <View style={styles.bgContainer}>
@@ -291,7 +510,10 @@ export default function CreatePostScreen() {
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}>
                 {loading ? (
-                  <ActivityIndicator color="white" size="small" />
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <ActivityIndicator color="white" size="small" />
+                    <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>{progress}%</Text>
+                  </View>
                 ) : (
                   <Text style={styles.postButtonText}>Post</Text>
                 )}
@@ -318,32 +540,144 @@ export default function CreatePostScreen() {
             />
           </KeyboardAwareScrollView>
 
-          {/* 3. PREVIEW BAR */}
-          {media && (
-            <View style={styles.previewBar}>
-              <View style={styles.previewContent}>
-                <FontAwesome6
-                  name={
-                    media.type === 'image'
-                      ? 'image'
-                      : media.type === 'video'
-                        ? 'video'
-                        : media.type === 'sensor'
-                          ? 'leaf'
-                          : 'file-lines'
-                  }
-                  size={16}
-                  color="#329D9C"
-                />
-                <Text style={styles.previewText} numberOfLines={1}>
-                  {media.name || media.type}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setMedia(null)}>
-                <FontAwesome6 name="xmark" size={16} color="#999" />
-              </TouchableOpacity>
-            </View>
-          )}
+          {/* 3. PREVIEW AREA: MEDIA or THOUGHT */}
+          <View style={styles.previewWrapper}>
+            {media ? (
+              media.type === 'document' || media.type === 'sensor' ? (
+                // Document/Sensor Card Style (Keep Compact)
+                <View style={styles.previewBar}>
+                  {media.type === 'sensor' ? (
+                    <View style={{ width: '100%', paddingVertical: 10 }}>
+                      <View style={[styles.previewContent, { marginBottom: 10 }]}>
+                        <FontAwesome6 name="leaf" size={16} color="#329D9C" />
+                        <Text style={styles.previewText} numberOfLines={1}>
+                          {media.name}
+                        </Text>
+                        <TouchableOpacity onPress={() => setMedia(null)} style={{ marginLeft: 'auto' }}>
+                          <FontAwesome6 name="xmark" size={16} color="#999" />
+                        </TouchableOpacity>
+                      </View>
+                      <SensorDisplayCard data={media.sensorData} />
+                    </View>
+                  ) : (
+                    <View style={[styles.previewContent, { width: '100%' }]}>
+                      <FontAwesome6 name="file-lines" size={16} color={theme.colors.primary} />
+                      <Text style={styles.previewText} numberOfLines={1}>
+                        {media.name || media.type}
+                      </Text>
+                      <TouchableOpacity onPress={() => setMedia(null)} style={{ marginLeft: 'auto' }}>
+                        <FontAwesome6 name="xmark" size={16} color={theme.colors.greyedOut} />
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              ) : (
+                // Media Preview (Video/Image) - 9:16 Aspect Ratio
+                <View style={styles.feedPreviewContainer}>
+                  {media.type === 'video' ? (
+                    <View style={{ flex: 1, position: 'relative' }}>
+                      <Video
+                        source={{ uri: media.uri }}
+                        style={styles.feedMediaImage}
+                        resizeMode="contain"
+                        controls={false}
+                        paused={isVideoPaused}
+                        repeat={true}
+                      />
+                      <Pressable
+                        onPress={() => setIsVideoPaused(!isVideoPaused)}
+                        style={StyleSheet.absoluteFill}
+                      >
+                        {/* Centered Play Icon */}
+                        {isVideoPaused && (
+                          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+                            <View style={styles.playIconContainer}>
+                              <FontAwesome6 name="play" size={40} color="rgba(255,255,255,0.8)" />
+                            </View>
+                          </View>
+                        )}
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <TouchableOpacity onPress={() => setFullScreenImage(media.uri)} style={{ flex: 1 }}>
+                      <Image
+                        source={{ uri: media.uri }}
+                        style={styles.feedMediaImage}
+                        resizeMode="contain"
+                      />
+                    </TouchableOpacity>
+                  )}
+
+                  {/* Remove Button (Top Right) */}
+                  <TouchableOpacity
+                    style={styles.closeButtonOverlay}
+                    onPress={() => setMedia(null)}
+                  >
+                    <FontAwesome6 name="xmark" size={18} color="white" />
+                  </TouchableOpacity>
+                </View>
+              )
+            ) : caption.length > 0 ? (
+              // THOUGHT BUBBLE PREVIEW (If no media, but text exists)
+              <LinearGradient
+                colors={[
+                  theme.colors.surface,
+                  (theme.colors.surface.toUpperCase() === '#FFFFFF' || theme.colors.surface.toUpperCase() === '#FFF')
+                    ? '#F0F0F0'
+                    : '#2A2E32'
+                ]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={[
+                  styles.imageContainer,
+                  { aspectRatio: 0.8 } // Default aspect ratio for preview
+                ]}
+              >
+                {/* Decorative Background Elements */}
+                <View style={styles.backgroundDecoration}>
+                  <FontAwesome6 name="leaf" size={80} color={theme.colors.primary} style={{ opacity: 0.03, transform: [{ rotate: '-20deg' }] }} />
+                </View>
+                <View style={{ position: 'absolute', top: height * 0.02, right: width * 0.04, opacity: 0.1 }}>
+                  <FontAwesome6 name="quote-right" size={30} color={theme.colors.primary} />
+                </View>
+
+                {/* Stylized Curved Accent */}
+                <View style={[styles.curvedAccent, { backgroundColor: theme.colors.primary }]} />
+
+                {/* Badge at top */}
+                <View style={styles.badgeContainer}>
+                  <View style={[styles.badge, { backgroundColor: theme.colors.primary + '20' }]}>
+                    <Text style={[styles.badgeText, { color: theme.colors.primary }]}>Thought</Text>
+                  </View>
+                </View>
+
+                {/* Main Content */}
+                <View style={{ paddingHorizontal: width * 0.04, flex: 1, justifyContent: 'center', zIndex: 1 }}>
+                  {(() => {
+                    const cleanCaption = caption ? caption.replace(/#\w+/g, '').trim() : "No content";
+                    const isShort = cleanCaption.length < 60;
+
+                    return (
+                      <Text
+                        style={[
+                          styles.textBody,
+                          {
+                            color: theme.colors.text,
+                            fontSize: isShort ? width * 0.045 : width * 0.035,
+                            fontWeight: isShort ? '700' : '500',
+                            lineHeight: isShort ? width * 0.06 : width * 0.05,
+                          }
+                        ]}
+                        numberOfLines={6}
+                      >
+                        {cleanCaption}
+                      </Text>
+                    );
+                  })()}
+                </View>
+              </LinearGradient>
+            ) : null}
+          </View>
 
           {/* 4. BUTTON UNTEN */}
           <View style={styles.toolbar}>
@@ -369,14 +703,20 @@ export default function CreatePostScreen() {
             <Text style={styles.modalTitle}>Add to your post</Text>
 
             <View style={styles.gridContainer}>
-              <AttachmentCard icon="image" color="#4A90E2" label="Media" onPress={pickMedia} />
+
               <AttachmentCard
-                icon="file"
-                color="#E24A4A"
-                label="GIF"
-                isGifIcon
-                onPress={() => Alert.alert('Info', 'GIFs coming soon')}
+                icon="image"
+                color="#4A90E2"
+                label="Photo"
+                onPress={() => pickMedia(ImagePicker.MediaTypeOptions.Images)}
               />
+              <AttachmentCard
+                icon="video"
+                color="#E056FD"
+                label="Video"
+                onPress={() => pickMedia(ImagePicker.MediaTypeOptions.Videos)}
+              />
+              {/* GIF Button Removed */}
               <AttachmentCard
                 icon="file-lines"
                 color="#F5A623"
@@ -392,6 +732,105 @@ export default function CreatePostScreen() {
             </View>
           </View>
         </Pressable>
+      </Modal>
+
+      {/* 6. SENSOR SELECTION MODAL */}
+      <Modal
+        animationType="slide"
+        transparent={true}
+        visible={showSensorSelection}
+        onRequestClose={() => setShowSensorSelection(false)}>
+        <Pressable style={styles.modalOverlay} onPress={() => setShowSensorSelection(false)}>
+          <View style={[styles.modalContent, { minHeight: 400 }]}>
+            <View style={styles.modalHandle} />
+
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Select Plant + Data</Text>
+            </View>
+
+            {fetchingSensorData ? (
+              <ActivityIndicator size="large" color="#329D9C" style={{ marginTop: 40 }} />
+            ) : (
+              <KeyboardAwareScrollView showsVerticalScrollIndicator={false}>
+                {plants.map((plant, index) => (
+                  <View key={plant.id} style={styles.plantContainer}>
+                    {/* Plant Header */}
+                    <TouchableOpacity
+                      style={styles.plantHeader}
+                      onPress={() => togglePlantExpansion(index)}
+                    >
+                      <View style={styles.plantHeaderLeft}>
+                        <View style={styles.listItemIcon}>
+                          <FontAwesome6 name="leaf" size={18} color="#00C853" />
+                        </View>
+                        <Text style={styles.listItemTitle}>{plant.nickname}</Text>
+                      </View>
+                      <FontAwesome6
+                        name={plant.expanded ? "chevron-up" : "chevron-down"}
+                        size={16}
+                        color={theme.colors.greyedOut}
+                      />
+                    </TouchableOpacity>
+
+                    {/* Expandable Records List */}
+                    {plant.expanded && (
+                      <View style={styles.recordsList}>
+                        {plant.loadingRecords ? (
+                          <ActivityIndicator size="small" color="#329D9C" style={{ marginVertical: 10 }} />
+                        ) : plant.records.length === 0 ? (
+                          <Text style={styles.noRecordsText}>No recent data found.</Text>
+                        ) : (
+                          plant.records.map((record: any, rIndex: number) => (
+                            <TouchableOpacity
+                              key={`${record.id}-${rIndex}`}
+                              style={styles.recordItem}
+                              onPress={() => selectSensorRecord(plant, record)}
+                            >
+                              <FontAwesome6 name="clock" size={14} color="#329D9C" style={{ width: 20 }} />
+                              <Text style={styles.recordTime}>
+                                {new Date(record.time).toLocaleString([], {
+                                  month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+                                })}
+                              </Text>
+                              <View style={styles.recordValues}>
+                                <Text style={styles.recordValueText}>🌡️ {record.temperature}°</Text>
+                                <Text style={styles.recordValueText}>💧 {record.soil_moisture}%</Text>
+                              </View>
+                            </TouchableOpacity>
+                          ))
+                        )}
+                      </View>
+                    )}
+                  </View>
+                ))}
+              </KeyboardAwareScrollView>
+            )}
+          </View>
+        </Pressable>
+      </Modal>
+
+      {/* 6. FULL SCREEN IMAGE MODAL */}
+      <Modal
+        visible={!!fullScreenImage}
+        transparent={true}
+        animationType="fade"
+        statusBarTranslucent={true}
+        onRequestClose={() => setFullScreenImage(null)}
+      >
+        <View style={styles.fullScreenContainer}>
+          <StatusBar hidden={true} />
+          <Image
+            source={{ uri: fullScreenImage || '' }}
+            style={styles.fullScreenImage}
+            resizeMode="contain"
+          />
+          <TouchableOpacity
+            style={styles.closeFullScreenButton}
+            onPress={() => setFullScreenImage(null)}
+          >
+            <FontAwesome6 name="xmark" size={24} color="white" />
+          </TouchableOpacity>
+        </View>
       </Modal>
     </View>
   );
@@ -415,7 +854,7 @@ function AttachmentCard({ icon, color, label, onPress, isGifIcon }: any) {
 }
 
 // --- STYLES ---
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme: any) => ({
   container: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -433,7 +872,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   overlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.1)', // Transparenz bleibt statisch, da es über einem Bild liegt
+    backgroundColor: 'rgba(0,0,0,0.1)',
   },
 
   safeArea: {
@@ -449,13 +888,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
   },
   cancelText: {
-    color: theme.colors.typography, // Weiß im Lightmode, Hellgrau im Darkmode
+    color: theme.colors.typography,
     fontSize: 18,
     marginLeft: 8,
     fontWeight: '600',
   },
 
-  // Content Container - Feste Position
+  // Content Container
   contentContainer: {
     flex: 1,
     marginTop: height * 0.15,
@@ -473,12 +912,11 @@ const styles = StyleSheet.create((theme) => ({
 
   whiteSheet: {
     flex: 1,
-    backgroundColor: theme.colors.surface, // Passt sich an (Weiß vs Dunkelgrau)
+    backgroundColor: theme.colors.surface,
     borderTopLeftRadius: 30,
     borderTopRightRadius: 30,
     paddingHorizontal: 24,
     paddingTop: 24,
-    // Kein Padding Bottom mehr - wird durch flex: 1 geregelt
   },
 
   userRow: {
@@ -502,7 +940,7 @@ const styles = StyleSheet.create((theme) => ({
   usernameText: {
     fontSize: 17,
     fontWeight: 'bold',
-    color: theme.colors.text,
+    color: theme.colors.typography,
     flexShrink: 1,
     maxWidth: 180,
   },
@@ -510,17 +948,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 8,
     paddingHorizontal: 20,
     borderRadius: 10,
-    // Falls der Button einen Hintergrund braucht, wäre hier theme.colors.primary sinnvoll
   },
   postButtonText: {
-    color: theme.colors.typography,
+    color: 'white',
     fontWeight: 'bold',
-    fontSize: 14,
+    fontSize: 16,
   },
 
-  // Input Container - Nur für den TextInput scrollable
   inputContainer: {
-    flex: 1, // Nimmt den verfügbaren Platz ein
+    flex: 1,
     marginBottom: 10,
   },
   inputContent: {
@@ -528,57 +964,153 @@ const styles = StyleSheet.create((theme) => ({
   },
   input: {
     fontSize: 18,
-    color: theme.colors.text,
-    textAlignVertical: 'top',
+    color: theme.colors.typography,
     minHeight: 120,
+    textAlignVertical: 'top',
   },
 
-  // Preview Leiste
+  // --- PREVIEW STYLES ---
+  previewWrapper: {
+    marginBottom: 20,
+  },
   previewBar: {
+    backgroundColor: theme.colors.background,
+    borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: theme.colors.background,
     padding: 12,
-    borderRadius: 12,
-    marginBottom: 10,
+    justifyContent: 'space-between',
     borderWidth: 1,
     borderColor: theme.colors.greyedOut,
   },
   previewContent: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
     flex: 1,
+    gap: 10,
   },
   previewText: {
+    color: theme.colors.typography,
     fontSize: 14,
-    color: theme.colors.text,
     fontWeight: '500',
-    flex: 1,
+    flexShrink: 1,
   },
 
-  // Toolbar - Fest am Boden
+  // --- FEED STYLE PREVIEW ---
+  feedPreviewContainer: {
+    width: '100%',
+    height: height * 0.5,
+    borderRadius: 20,
+    overflow: 'hidden',
+    backgroundColor: 'black',
+    position: 'relative',
+    marginBottom: 10,
+  },
+  feedMediaImage: {
+    width: '100%',
+    height: '100%',
+  },
+  closeButtonOverlay: {
+    position: 'absolute',
+    top: 15,
+    right: 15,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    padding: 10,
+    borderRadius: 20,
+    zIndex: 10,
+  },
+  playIconContainer: {
+    backgroundColor: 'rgba(0,0,0,0.3)',
+    borderRadius: 40,
+    width: 70,
+    height: 70,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  // --- THOUGHT BUBBLE STYLES ---
+  imageContainer: {
+    width: '100%',
+    borderRadius: 16,
+    overflow: 'hidden',
+    position: 'relative',
+    padding: 20,
+  },
+  backgroundDecoration: {
+    position: 'absolute',
+    bottom: -20,
+    right: -20,
+    zIndex: 0,
+  },
+  curvedAccent: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 40,
+    height: 40,
+    borderBottomRightRadius: 40,
+    opacity: 0.1,
+  },
+  badgeContainer: {
+    flexDirection: 'row',
+    marginBottom: 10,
+    zIndex: 5,
+  },
+  badge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  badgeText: {
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  textBody: {
+    textAlign: 'center',
+  },
+
+  // --- FULL SCREEN ---
+  fullScreenContainer: {
+    flex: 1,
+    backgroundColor: 'black',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  fullScreenImage: {
+    width: '100%',
+    height: '100%',
+  },
+  closeFullScreenButton: {
+    position: 'absolute',
+    top: 50,
+    right: 20,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    borderRadius: 20,
+    padding: 10,
+    zIndex: 20,
+  },
+
+  // Toolbar
   toolbar: {
-    marginTop: 'auto', // Wird nach unten geschoben
+    marginTop: 'auto',
     borderTopWidth: 1,
     borderTopColor: theme.colors.greyedOut,
     paddingTop: 15,
-    paddingBottom: 20, // Sicherheits-Padding
+    paddingBottom: 20,
   },
   addAttachmentButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: theme.colors.surface, // Fallback, da kein "lightSecondary" definiert ist
+    backgroundColor: theme.colors.surface,
     padding: 12,
     borderRadius: 12,
     alignSelf: 'flex-start',
     borderWidth: 1,
-    borderColor: theme.colors.accent, // Hinzugefügt für bessere Sichtbarkeit im Darkmode
+    borderColor: theme.colors.typography,
   },
   addAttachmentText: {
-    color: theme.colors.accent,
+    color: theme.colors.typography,
     fontWeight: '600',
     fontSize: 14,
   },
@@ -608,7 +1140,7 @@ const styles = StyleSheet.create((theme) => ({
   modalTitle: {
     fontSize: 18,
     fontWeight: 'bold',
-    color: theme.colors.text,
+    color: theme.colors.typography,
     marginBottom: 20,
   },
   gridContainer: {
@@ -619,7 +1151,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   attachmentCard: {
     width: '47%',
-    backgroundColor: theme.colors.background, // Kontrast zum Modal Surface
+    backgroundColor: theme.colors.background,
     borderRadius: 16,
     padding: 15,
     height: 100,
@@ -645,7 +1177,7 @@ const styles = StyleSheet.create((theme) => ({
   attachmentLabel: {
     fontSize: 13,
     fontWeight: '600',
-    color: theme.colors.text,
+    color: theme.colors.typography,
   },
   gifIcon: {
     borderWidth: 2,
@@ -654,6 +1186,80 @@ const styles = StyleSheet.create((theme) => ({
     height: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    borderColor: theme.colors.icon, // Annahme: Icon Border passt zur Icon Farbe
+    borderColor: theme.colors.typography,
+  },
+
+  // Sensor Modal
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 20,
+    justifyContent: 'center',
+  },
+  plantContainer: {
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.greyedOut,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  plantHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    backgroundColor: theme.colors.background,
+  },
+  plantHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  listItemIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: theme.colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.greyedOut,
+  },
+  listItemTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: theme.colors.typography,
+  },
+  recordsList: {
+    backgroundColor: theme.colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.greyedOut,
+  },
+  recordItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.greyedOut,
+  },
+  recordTime: {
+    fontSize: 14,
+    color: theme.colors.typography,
+    flex: 1,
+  },
+  recordValues: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  recordValueText: {
+    fontSize: 13,
+    color: theme.colors.typography,
+    fontWeight: '500',
+  },
+  noRecordsText: {
+    padding: 20,
+    textAlign: 'center',
+    color: theme.colors.greyedOut,
+    fontStyle: 'italic',
   },
 }));

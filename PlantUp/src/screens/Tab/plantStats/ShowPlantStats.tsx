@@ -2,11 +2,15 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { View, Text, Image, TouchableOpacity } from 'react-native';
 import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
 import { useUnistyles, StyleSheet } from 'react-native-unistyles';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { db } from '../../../utils/supabase';
+import { useUserStore } from '~/stores/UserStore';
+import { useTutorialStore } from '~/stores/TutorialStore';
 import { GestureHandlerRootView, ScrollView } from 'react-native-gesture-handler';
 import DraggableBottomSheet from '~/components/DraggableBottomSheet';
+import FontAwesome6 from '@expo/vector-icons/FontAwesome6';
 
 // --- COMPONENTS ---
 import Header from '~/features/plantstats/components/Header';
@@ -16,10 +20,14 @@ import OverviewCard from '~/features/plantstats/components/OverviewCard';
 import HistoryCard from '~/features/plantstats/components/HistoryCard';
 import MiniTrendCard from '~/features/plantstats/components/MiniTrend';
 import SnapshotBoxes from '~/features/plantstats/components/SnapShotBoxes';
+import { vw, vh } from '~/features/plantlist/styles/plantStyles'; // Import existing responsive utils
 
 // --- API HELPERS ---
 import { calculateAverages, lastXdays } from '~/features/plantstats/api/history';
 import { calculateHealth } from '~/features/plantstats/api/healthScore';
+import { calculateHealthFull } from '~/features/plantstats/api/healthScore';
+import DailyMentorCard from '~/features/mentor/components/DailyMentorCard';
+import type { HealthResult } from '~/features/mentor';
 
 // --- CONSTANTS ---
 const CACHE_KEY_PREFIX = 'plant_history_';
@@ -80,14 +88,14 @@ async function fetchLatestController(plantId: string): Promise<PlantController |
 const TimeRangePicker = ({ selectedRange, setSelectedRange }: any) => {
   const { theme } = useUnistyles();
   return (
-    <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginVertical: 10 }}>
+    <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginVertical: vh * 1.5 }}>
       {Object.keys(TIME_RANGES).map((key) => (
         <TouchableOpacity
           key={key}
           onPress={() => setSelectedRange(key as TimeRangeKey)}
           style={{
-            padding: 8,
-            borderRadius: 5,
+            padding: vw * 2, // Responsive padding
+            borderRadius: vw * 1.5,
             backgroundColor: selectedRange === key ? theme.colors.primary : theme.colors.background,
             borderWidth: selectedRange === key ? 1 : 0,
             borderColor: selectedRange === key ? theme.colors.primary : 'transparent',
@@ -95,7 +103,7 @@ const TimeRangePicker = ({ selectedRange, setSelectedRange }: any) => {
           <Text
             style={{
               color: selectedRange === key ? theme.colors.text : theme.colors.secondary,
-              fontSize: 12,
+              fontSize: vw * 3, // Responsive font
             }}>
             {key.split('(')[0].trim()}
           </Text>
@@ -109,6 +117,7 @@ export default function ShowPlantStats() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { theme } = useUnistyles();
+  const insets = useSafeAreaInsets();
 
   const { plantId: initialPlantId } = route.params ?? {};
 
@@ -132,6 +141,20 @@ export default function ShowPlantStats() {
   >('Temperature');
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('Last 1 Hour (5 Recs)');
   const [barColor, setBarColor] = useState('#fdae11');
+  const [debugHealth, setDebugHealth] = useState<number | null>(null);
+
+  const profile = useUserStore(state => state.profile);
+  const startTutorial = useTutorialStore(state => state.startTutorial);
+
+  useEffect(() => {
+    if (profile && profile.tutorial_progress) {
+      setTimeout(() => {
+        if (!profile.tutorial_progress['plant_stats_tutorial']) {
+          startTutorial('plant_stats_tutorial');
+        }
+      }, 700);
+    }
+  }, [profile, startTutorial]);
 
   const isDataFreshRef = useRef(false);
 
@@ -364,6 +387,13 @@ export default function ShowPlantStats() {
 
   const health = latest ? calculateHealth(latest) : null;
 
+  // Full HealthResult for the Mentor card (includes deviations, trends)
+  const fullHealth: HealthResult | null = latest
+    ? calculateHealthFull(latest as unknown as Record<string, number | null>, undefined, {
+        history: historyData as unknown as Array<Record<string, any>>,
+      })
+    : null;
+
   if (loading) return <LoadingScreen />;
 
   return (
@@ -376,7 +406,7 @@ export default function ShowPlantStats() {
             style={styles.headerImage}
             resizeMode="cover"
           />
-          <View style={styles.headerContent}>
+          <View style={[styles.headerContent, { paddingTop: insets.top + vh * 2 }]}>
             <Header navigation={navigation} />
             <View style={styles.titleContainer}>
               <Text style={[styles.headerTitle, { color: 'white' }]}>How's</Text>
@@ -386,17 +416,53 @@ export default function ShowPlantStats() {
         </View>
 
         {/* Draggable Bottom Sheet */}
-        <DraggableBottomSheet initialHeight={0.65} maxHeight={0.9}>
+        <DraggableBottomSheet initialHeight={0.70} maxHeight={0.9}>
           <ScrollView
             overScrollMode="never"
-            contentContainerStyle={{ paddingBottom: 100, paddingHorizontal: 20, paddingTop: 10 }}
+            contentContainerStyle={{ paddingBottom: vh * 25, paddingHorizontal: vw * 5, paddingTop: vh * 1.5 }}
             showsVerticalScrollIndicator={false}
             style={[styles.sheet, { backgroundColor: "transparent" }]}>
-            <OverviewCard latest={latest} health={health} />
+            
+            {/* Debug Controls */}
+            <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 5 }}>
+              {[10, 20, 50, 100].map(val => (
+                <TouchableOpacity 
+                  key={val} 
+                  onPress={() => setDebugHealth(val)}
+                  style={{ backgroundColor: theme.colors.surface, padding: 5, borderRadius: 5, borderWidth: 1, borderColor: theme.colors.greyedOut }}
+                >
+                  <Text style={{ fontSize: 10, color: theme.colors.text }}>{val}%</Text>
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity 
+                onPress={() => setDebugHealth(null)}
+                style={{ backgroundColor: '#ef4444', padding: 5, borderRadius: 5 }}
+              >
+                <Text style={{ fontSize: 10, color: 'white' }}>Reset</Text>
+              </TouchableOpacity>
+            </View>
+
+            <OverviewCard latest={latest} health={debugHealth !== null ? debugHealth : health} />
+
             <SnapshotBoxes latest={latest} />
+            
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingTop: vh * 0.2, paddingRight: vw * 4 }}>
+               <TouchableOpacity onPress={() => startTutorial('sensor_info_tutorial')} style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <FontAwesome6 name="circle-info" size={12} color={theme.colors.greyedOut} />
+                  <Text style={{ fontSize: 12, marginLeft: 5, color: theme.colors.greyedOut }}>What do these mean?</Text>
+               </TouchableOpacity>
+            </View>
+
+            {/* Daily Mentor Card */}
+            {selectedPlant?.id && (
+              <DailyMentorCard
+                plantId={selectedPlant.id}
+                health={fullHealth}
+              />
+            )}
 
             {/* Status Indicators */}
-            <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 10, marginTop: 10 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'center', gap: vw * 2.5, marginTop: vh * 1.5 }}>
               <Text
                 style={[
                   styles.statusText,
@@ -460,7 +526,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: '#F5F5F5',
   },
   headerBg: {
-    height: '100%',
+    height: '55%',
     width: '100%',
     position: 'absolute',
     top: 0,
@@ -475,29 +541,32 @@ const styles = StyleSheet.create((theme) => ({
     top: 0,
     left: 0,
     right: 0,
-    padding: 20,
+    padding: vw * 5, // Responsive padding
   },
   titleContainer: {
-    marginTop: 10,
+    marginTop: vh * 4, // Increased top margin
+    marginBottom: vh * 2, // Added bottom spacing
+    paddingHorizontal: vw * 2,
   },
   headerTitle: {
-    fontSize: 48,
+    fontSize: vw * 12,
     fontFamily: theme.fonts.header,
     fontWeight: 'bold',
+    lineHeight: vw * 12,
   },
   sheet: {
-    borderTopLeftRadius: 25,
-    borderTopRightRadius: 25,
-    marginTop: 20,
+    borderTopLeftRadius: vw * 7, // Responsive radius
+    borderTopRightRadius: vw * 7,
+    marginTop: vh * 2.5,
   },
   statusText: {
-    fontSize: 12,
+    fontSize: vw * 3.2,
     textAlign: 'center',
     fontFamily: theme.fonts.regular,
   },
   lastUpdated: {
-    marginTop: 8,
-    fontSize: 11,
+    marginTop: vh * 1,
+    fontSize: vw * 3,
     textAlign: 'center',
     fontFamily: theme.fonts.regular,
   },

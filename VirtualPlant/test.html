@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>L-System Plant (Canvas) + Dev Menu</title>
+    <style>
+        :root {
+            color-scheme: dark;
+        }
+
+        body {
+            margin: 0;
+            font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial;
+            background: #0b0f14;
+            color: #e7eef8;
+            display: grid;
+            grid-template-columns: 360px 1fr;
+            height: 100vh;
+        }
+
+        #panel {
+            border-right: 1px solid #1b2634;
+            padding: 14px 14px 18px;
+            overflow: auto;
+        }
+
+        #canvasWrap {
+            display: grid;
+            place-items: center;
+            position: relative;
+        }
+
+        canvas {
+            background: radial-gradient(1200px 700px at 50% 60%, #101a26 0%, #070a0e 55%, #040507 100%);
+            border-radius: 14px;
+            box-shadow: 0 0 0 1px #1b2634 inset;
+        }
+
+        .row {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 10px;
+            align-items: center;
+            margin: 10px 0;
+        }
+
+        .row label {
+            font-size: 12px;
+            opacity: 0.95;
+        }
+
+        .row input[type="range"] {
+            width: 100%;
+        }
+
+        .row input[type="number"],
+        .row input[type="text"],
+        textarea,
+        select {
+            width: 100%;
+            background: #0f1621;
+            color: #e7eef8;
+            border: 1px solid #223246;
+            border-radius: 10px;
+            padding: 8px 10px;
+            font-size: 12px;
+            outline: none;
+        }
+
+        textarea {
+            min-height: 70px;
+            resize: vertical;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+        }
+
+        .btns {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-top: 10px;
+        }
+
+        button {
+            background: #142033;
+            color: #e7eef8;
+            border: 1px solid #223246;
+            border-radius: 12px;
+            padding: 10px 12px;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        button:hover {
+            filter: brightness(1.15);
+        }
+
+        .small {
+            font-size: 12px;
+            opacity: 0.8;
+            line-height: 1.35;
+        }
+
+        h2 {
+            margin: 0 0 6px;
+            font-size: 16px;
+        }
+
+        h3 {
+            margin: 18px 0 8px;
+            font-size: 13px;
+            opacity: 0.9;
+        }
+
+        .pill {
+            display: inline-block;
+            padding: 4px 10px;
+            border: 1px solid #223246;
+            border-radius: 999px;
+            font-size: 12px;
+            opacity: 0.9;
+            margin: 6px 6px 0 0;
+            background: #0f1621;
+        }
+
+        #stats {
+            margin-top: 8px;
+        }
+
+        .kbd {
+            font-family: ui-monospace, monospace;
+            background: #0f1621;
+            border: 1px solid #223246;
+            padding: 2px 6px;
+            border-radius: 8px;
+        }
+    </style>
+</head>
+
+<body>
+    <aside id="panel">
+        <h2>L-System Plant Renderer</h2>
+        <div class="small">
+            Deterministic L-system + turtle renderer on HTML Canvas.
+            Use <span class="kbd">Randomize</span> for quick variations (seeded).
+            Tip: Increase <b>Iterations</b> slowly; it grows exponentially.
+        </div>
+
+        <h3>Preset</h3>
+        <div class="row">
+            <label for="preset">Ruleset</label>
+            <select id="preset">
+                <option value="classic">Classic Bush (F → F[+F]F[-F]F)</option>
+                <option value="fern">Fern-ish (X/F)</option>
+                <option value="tree">Tree-ish (X/F)</option>
+            </select>
+        </div>
+
+        <h3>L-System</h3>
+        <div class="row">
+            <label for="axiom">Axiom</label>
+            <input id="axiom" type="text" value="F" />
+        </div>
+        <div class="row">
+            <label for="rules">Rules (one per line: A=...)</label>
+        </div>
+        <textarea id="rules">F=F[+F]F[-F]F</textarea>
+
+        <div class="row">
+            <label for="iterations">Iterations</label>
+            <input id="iterations" type="number" min="0" max="10" step="1" value="5" />
+        </div>
+
+        <h3>Render Params</h3>
+        <div class="row">
+            <label for="seed">Seed</label>
+            <input id="seed" type="number" min="0" max="999999999" step="1" value="12345" />
+        </div>
+
+        <div class="row">
+            <label>Angle (deg) <span id="angleVal" class="pill"></span></label>
+            <input id="angle" type="range" min="5" max="55" step="1" value="25" />
+        </div>
+
+        <div class="row">
+            <label>Step Length <span id="stepVal" class="pill"></span></label>
+            <input id="step" type="range" min="2" max="18" step="1" value="8" />
+        </div>
+
+        <div class="row">
+            <label>Line Width <span id="widthVal" class="pill"></span></label>
+            <input id="width" type="range" min="0.5" max="8" step="0.5" value="2" />
+        </div>
+
+        <div class="row">
+            <label>Branch Shrink <span id="shrinkVal" class="pill"></span></label>
+            <input id="shrink" type="range" min="0.55" max="0.95" step="0.01" value="0.75" />
+        </div>
+
+        <div class="row">
+            <label>Chaos (angle jitter) <span id="chaosVal" class="pill"></span></label>
+            <input id="chaos" type="range" min="0" max="1" step="0.01" value="0.15" />
+        </div>
+
+        <div class="row">
+            <label>Leaf Chance <span id="leafVal" class="pill"></span></label>
+            <input id="leafChance" type="range" min="0" max="1" step="0.01" value="0.35" />
+        </div>
+
+        <div class="row">
+            <label>Bloom Chance <span id="bloomVal" class="pill"></span></label>
+            <input id="bloomChance" type="range" min="0" max="1" step="0.01" value="0.08" />
+        </div>
+
+        <div class="btns">
+            <button id="renderBtn">Render</button>
+            <button id="randomBtn">Randomize</button>
+            <button id="exportBtn">Export PNG</button>
+            <button id="resetBtn">Reset</button>
+        </div>
+
+        <div id="stats" class="small"></div>
+
+        <h3>Controls</h3>
+        <div class="small">
+            • Drag sliders, then <b>Render</b> (auto-render also happens on change).<br />
+            • Export makes a PNG download of the canvas.<br />
+            • “Chaos” jitters turns per symbol using the seed.
+        </div>
+    </aside>
+
+    <main id="canvasWrap">
+        <canvas id="c" width="900" height="900"></canvas>
+    </main>
+
+    <script>
+        /** ----------------------------
+         *  Deterministic PRNG
+         *  ---------------------------- */
+        function mulberry32(seed) {
+            let t = seed >>> 0;
+            return function () {
+                t += 0x6D2B79F5;
+                let r = Math.imul(t ^ (t >>> 15), 1 | t);
+                r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+                return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+        function clamp(n, a, b) { return Math.max(a, Math.min(b, n)); }
+        function degToRad(d) { return d * Math.PI / 180; }
+
+        /** ----------------------------
+         *  L-System generation
+         *  ---------------------------- */
+        function parseRules(text) {
+            const rules = new Map();
+            const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
+            for (const line of lines) {
+                const i = line.indexOf("=");
+                if (i === -1) continue;
+                const k = line.slice(0, i).trim();
+                const v = line.slice(i + 1).trim();
+                if (k.length) rules.set(k, v);
+            }
+            return rules;
+        }
+
+        function expandLSystem(axiom, rules, iterations, maxLen = 250000) {
+            let s = axiom;
+            for (let it = 0; it < iterations; it++) {
+                let out = "";
+                for (let i = 0; i < s.length; i++) {
+                    const ch = s[i];
+                    out += rules.get(ch) ?? ch;
+                    if (out.length > maxLen) {
+                        // Prevent browser freeze
+                        return { str: out.slice(0, maxLen), truncated: true, itDone: it + 1 };
+                    }
+                }
+                s = out;
+            }
+            return { str: s, truncated: false, itDone: iterations };
+        }
+
+        /** ----------------------------
+         *  Turtle renderer
+         *  Symbols:
+         *   F: draw forward
+         *   f: move forward
+         *   +: turn right
+         *   -: turn left
+         *   [: push state
+         *   ]: pop state
+         *   L: draw leaf
+         *   B: draw bloom/flower
+         *  ---------------------------- */
+        function renderTurtle(ctx, str, opts) {
+            const {
+                seed, angleDeg, step, width, shrink, chaos,
+                leafChance, bloomChance
+            } = opts;
+
+            const rand = mulberry32(seed);
+
+            const w = ctx.canvas.width;
+            const h = ctx.canvas.height;
+
+            // Clear
+            ctx.clearRect(0, 0, w, h);
+
+            // A subtle "ground" glow
+            ctx.save();
+            ctx.globalAlpha = 0.35;
+            ctx.beginPath();
+            ctx.ellipse(w * 0.5, h * 0.88, w * 0.22, h * 0.08, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // Starting state: bottom center, facing up
+            let x = w * 0.5;
+            let y = h * 0.86;
+            let ang = -Math.PI / 2;
+            let curStep = step;
+            let curWidth = width;
+
+            const baseAngle = degToRad(angleDeg);
+
+            const stack = [];
+
+            // Styling (no fixed palette required; keep simple)
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+
+            let segments = 0;
+            let leaves = 0;
+            let blooms = 0;
+
+            // Helper: leaf drawing
+            function drawLeaf(px, py, dir, size) {
+                // simple teardrop
+                const s = size;
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate(dir + (rand() - 0.5) * 0.6);
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.quadraticCurveTo(-s * 0.7, s * 0.2, 0, s);
+                ctx.quadraticCurveTo(s * 0.7, s * 0.2, 0, 0);
+                ctx.fill();
+                ctx.restore();
+                leaves++;
+            }
+
+            // Helper: bloom drawing (small 5-petal rosette)
+            function drawBloom(px, py, size) {
+                const petals = 5;
+                const r = size;
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate(rand() * Math.PI * 2);
+                for (let i = 0; i < petals; i++) {
+                    const a = (i / petals) * Math.PI * 2;
+                    ctx.save();
+                    ctx.rotate(a);
+                    ctx.beginPath();
+                    ctx.ellipse(r * 0.55, 0, r * 0.55, r * 0.25, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.restore();
+                }
+                // center dot
+                ctx.beginPath();
+                ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+                blooms++;
+            }
+
+            // Draw in layers: stems first, then leaves/blooms.
+            // We'll collect leaf/bloom placements during stem draw.
+            const leafQueue = [];
+            const bloomQueue = [];
+
+            // Stem pass
+            ctx.save();
+            ctx.strokeStyle = "rgba(220, 235, 255, 0.80)";
+            ctx.fillStyle = "rgba(220, 235, 255, 0.80)";
+
+            for (let i = 0; i < str.length; i++) {
+                const ch = str[i];
+
+                if (ch === "F" || ch === "f") {
+                    const jitter = (rand() - 0.5) * chaos * baseAngle;
+                    const a = ang + jitter;
+
+                    const nx = x + Math.cos(a) * curStep;
+                    const ny = y + Math.sin(a) * curStep;
+
+                    if (ch === "F") {
+                        ctx.lineWidth = curWidth;
+                        ctx.beginPath();
+                        ctx.moveTo(x, y);
+                        ctx.lineTo(nx, ny);
+                        ctx.stroke();
+                        segments++;
+
+                        // Occasionally place leaf/bloom near segment end (queued for second pass)
+                        const p = rand();
+                        if (p < leafChance) {
+                            leafQueue.push({ x: nx, y: ny, dir: a, size: clamp(curWidth * 5, 6, 26) });
+                        }
+                        if (p > 0.97 && rand() < bloomChance) {
+                            bloomQueue.push({ x: nx, y: ny, size: clamp(curWidth * 6, 8, 30) });
+                        }
+                    }
+
+                    x = nx; y = ny;
+                }
+                else if (ch === "+") {
+                    ang += baseAngle + (rand() - 0.5) * chaos * baseAngle;
+                }
+                else if (ch === "-") {
+                    ang -= baseAngle + (rand() - 0.5) * chaos * baseAngle;
+                }
+                else if (ch === "[") {
+                    stack.push({ x, y, ang, curStep, curWidth });
+                    // shrink a bit when branching
+                    curStep *= shrink;
+                    curWidth *= shrink;
+                }
+                else if (ch === "]") {
+                    const st = stack.pop();
+                    if (st) ({ x, y, ang, curStep, curWidth } = st);
+                }
+                else if (ch === "L") {
+                    // optional explicit leaf symbol
+                    leafQueue.push({ x, y, dir: ang, size: clamp(curWidth * 6, 8, 28) });
+                }
+                else if (ch === "B") {
+                    bloomQueue.push({ x, y, size: clamp(curWidth * 7, 10, 34) });
+                }
+            }
+            ctx.restore();
+
+            // Leaves pass
+            ctx.save();
+            ctx.fillStyle = "rgba(190, 255, 210, 0.80)";
+            for (const l of leafQueue) drawLeaf(l.x, l.y, l.dir, l.size);
+            ctx.restore();
+
+            // Blooms pass
+            ctx.save();
+            ctx.fillStyle = "rgba(255, 190, 230, 0.80)";
+            for (const b of bloomQueue) drawBloom(b.x, b.y, b.size);
+            ctx.restore();
+
+            return { segments, leaves, blooms };
+        }
+
+        /** ----------------------------
+         *  UI wiring
+         *  ---------------------------- */
+        const el = (id) => document.getElementById(id);
+
+        const canvas = el("c");
+        const ctx = canvas.getContext("2d");
+
+        const ui = {
+            preset: el("preset"),
+            axiom: el("axiom"),
+            rules: el("rules"),
+            iterations: el("iterations"),
+            seed: el("seed"),
+            angle: el("angle"),
+            step: el("step"),
+            width: el("width"),
+            shrink: el("shrink"),
+            chaos: el("chaos"),
+            leafChance: el("leafChance"),
+            bloomChance: el("bloomChance"),
+            renderBtn: el("renderBtn"),
+            randomBtn: el("randomBtn"),
+            exportBtn: el("exportBtn"),
+            resetBtn: el("resetBtn"),
+            stats: el("stats"),
+            angleVal: el("angleVal"),
+            stepVal: el("stepVal"),
+            widthVal: el("widthVal"),
+            shrinkVal: el("shrinkVal"),
+            chaosVal: el("chaosVal"),
+            leafVal: el("leafVal"),
+            bloomVal: el("bloomVal"),
+        };
+
+        const presets = {
+            classic: {
+                axiom: "F",
+                rules: "F=F[+F]F[-F]F",
+                iterations: 5,
+                angle: 25,
+                step: 8,
+                width: 2,
+                shrink: 0.75,
+                chaos: 0.15,
+                leafChance: 0.35,
+                bloomChance: 0.08,
+            },
+            fern: {
+                axiom: "X",
+                rules: "X=F-[[X]+X]+F[+FX]-X\nF=FF",
+                iterations: 5,
+                angle: 22,
+                step: 6,
+                width: 1.5,
+                shrink: 0.72,
+                chaos: 0.08,
+                leafChance: 0.22,
+                bloomChance: 0.03,
+            },
+            tree: {
+                axiom: "X",
+                rules: "X=F[+X][-X]FX\nF=FF",
+                iterations: 6,
+                angle: 20,
+                step: 7,
+                width: 2.5,
+                shrink: 0.78,
+                chaos: 0.10,
+                leafChance: 0.30,
+                bloomChance: 0.05,
+            }
+        };
+
+        function updatePills() {
+            ui.angleVal.textContent = ui.angle.value;
+            ui.stepVal.textContent = ui.step.value;
+            ui.widthVal.textContent = ui.width.value;
+            ui.shrinkVal.textContent = ui.shrink.value;
+            ui.chaosVal.textContent = ui.chaos.value;
+            ui.leafVal.textContent = ui.leafChance.value;
+            ui.bloomVal.textContent = ui.bloomChance.value;
+        }
+
+        function getOpts() {
+            return {
+                seed: Number(ui.seed.value) || 0,
+                angleDeg: Number(ui.angle.value),
+                step: Number(ui.step.value),
+                width: Number(ui.width.value),
+                shrink: Number(ui.shrink.value),
+                chaos: Number(ui.chaos.value),
+                leafChance: Number(ui.leafChance.value),
+                bloomChance: Number(ui.bloomChance.value),
+            };
+        }
+
+        function render() {
+            updatePills();
+
+            const axiom = ui.axiom.value.trim() || "F";
+            const rules = parseRules(ui.rules.value);
+            const iterations = clamp(Number(ui.iterations.value) || 0, 0, 10);
+
+            const start = performance.now();
+            const { str, truncated, itDone } = expandLSystem(axiom, rules, iterations);
+            const genMs = performance.now() - start;
+
+            const start2 = performance.now();
+            const stats = renderTurtle(ctx, str, getOpts());
+            const drawMs = performance.now() - start2;
+
+            ui.stats.innerHTML = `
+    <div class="pill">String length: <b>${str.length.toLocaleString()}</b>${truncated ? " (truncated)" : ""}</div>
+    <div class="pill">Iterations applied: <b>${itDone}</b></div>
+    <div class="pill">Segments: <b>${stats.segments.toLocaleString()}</b></div>
+    <div class="pill">Leaves: <b>${stats.leaves.toLocaleString()}</b></div>
+    <div class="pill">Blooms: <b>${stats.blooms.toLocaleString()}</b></div>
+    <div class="pill">Gen: <b>${genMs.toFixed(1)}ms</b></div>
+    <div class="pill">Draw: <b>${drawMs.toFixed(1)}ms</b></div>
+  `;
+        }
+
+        function applyPreset(name) {
+            const p = presets[name];
+            if (!p) return;
+            ui.axiom.value = p.axiom;
+            ui.rules.value = p.rules;
+            ui.iterations.value = p.iterations;
+            ui.angle.value = p.angle;
+            ui.step.value = p.step;
+            ui.width.value = p.width;
+            ui.shrink.value = p.shrink;
+            ui.chaos.value = p.chaos;
+            ui.leafChance.value = p.leafChance;
+            ui.bloomChance.value = p.bloomChance;
+            render();
+        }
+
+        function randomize() {
+            // Seed -> deterministic randomization of params
+            const seed = Math.floor(Math.random() * 1e9);
+            ui.seed.value = seed;
+
+            const r = mulberry32(seed);
+
+            // pick a base preset
+            const keys = Object.keys(presets);
+            const pick = keys[Math.floor(r() * keys.length)];
+            applyPreset(pick);
+
+            // then mutate sliders
+            ui.iterations.value = clamp(Math.round(3 + r() * 4), 0, 10);
+            ui.angle.value = Math.round(12 + r() * 30);
+            ui.step.value = Math.round(4 + r() * 12);
+            ui.width.value = (0.5 + r() * 4).toFixed(1);
+            ui.shrink.value = (0.62 + r() * 0.25).toFixed(2);
+            ui.chaos.value = (r() * 0.35).toFixed(2);
+            ui.leafChance.value = (r() * 0.65).toFixed(2);
+            ui.bloomChance.value = (r() * 0.18).toFixed(2);
+
+            render();
+        }
+
+        function resetAll() {
+            ui.seed.value = 12345;
+            ui.preset.value = "classic";
+            applyPreset("classic");
+        }
+
+        function exportPNG() {
+            const a = document.createElement("a");
+            a.download = `lsystem-plant-seed-${ui.seed.value}.png`;
+            a.href = canvas.toDataURL("image/png");
+            a.click();
+        }
+
+        // Auto-render on change
+        [
+            ui.axiom, ui.rules, ui.iterations, ui.seed,
+            ui.angle, ui.step, ui.width, ui.shrink, ui.chaos, ui.leafChance, ui.bloomChance
+        ].forEach(x => x.addEventListener("input", () => render()));
+
+        ui.preset.addEventListener("change", () => applyPreset(ui.preset.value));
+        ui.renderBtn.addEventListener("click", render);
+        ui.randomBtn.addEventListener("click", randomize);
+        ui.exportBtn.addEventListener("click", exportPNG);
+        ui.resetBtn.addEventListener("click", resetAll);
+
+        // Init
+        applyPreset("classic");
+    </script>
+</body>
+
+</html>

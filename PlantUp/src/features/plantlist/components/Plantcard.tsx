@@ -14,6 +14,7 @@ import { db } from '../../../utils/supabase';
 import { styles, vw, vh } from '../styles/plantStyles';
 import { PlantItem } from '../types/plant.types';
 import { useNavigation } from '@react-navigation/native';
+import { playSound } from '~/utils/SoundManager';
 
 interface Props {
   item: PlantItem;
@@ -25,7 +26,7 @@ interface Props {
 }
 
 export const PlantCard = React.memo(
-  ({ item, onActionPress, showActionText, refreshPlants }: Props) => {
+  ({ item, onActionPress, showActionText, refreshPlants, onPress }: Props) => {
     const navigation = useNavigation<any>();
     const flip = useSharedValue(showActionText ? 1 : 0);
     const [typeDropdownOpen, setTypeDropdownOpen] = useState(false);
@@ -47,7 +48,10 @@ export const PlantCard = React.memo(
     // Fetch plant types
     useEffect(() => {
       const fetchTypes = async () => {
-        const { data, error } = await db.social.from('Plant_data').select('id, common_name');
+        const { data, error } = await db.social
+          .from('Plant_data')
+          .select('id, common_name')
+          .order('common_name', { ascending: true });
 
         if (error) {
           console.log('Error fetching plant types:', error);
@@ -76,11 +80,13 @@ export const PlantCard = React.memo(
         return;
       }
 
+      playSound('flip');
       await refreshPlants();
       onActionPress();
     };
 
     const handleDelete = async () => {
+      playSound('bin');
       const { error } = await db.social.from('Plants').delete().eq('id', item.id);
 
       if (error) {
@@ -93,10 +99,7 @@ export const PlantCard = React.memo(
 
     const handleCardPress = () => {
       if (!showActionText) {
-        navigation.navigate('PlantStats', {
-          plantId: item.id,
-          plantName: item.name,
-        });
+        onPress();
       }
     };
 
@@ -153,7 +156,7 @@ export const PlantCard = React.memo(
                   justifyContent: 'space-between',
                   height: '100%',
                 }}>
-                <TouchableOpacity onPress={onActionPress}>
+                <TouchableOpacity onPress={() => { playSound('flip'); onActionPress(); }}>
                   <FontAwesome6 name="repeat" size={24} color="white" />
                 </TouchableOpacity>
 
@@ -203,7 +206,7 @@ export const PlantCard = React.memo(
                   <View style={styles.field}>
                     <Text style={styles.label}>Plant Type</Text>
 
-                    <View style={{ width: '100%' }}>
+                    <View style={{ width: '100%', zIndex: 20 }}>
                       {/* DROPDOWN BUTTON */}
                       <TouchableOpacity
                         style={[
@@ -215,32 +218,38 @@ export const PlantCard = React.memo(
                           },
                         ]}
                         onPress={() => setTypeDropdownOpen((prev) => !prev)}>
-                        <Text style={{ color: 'white', flexShrink: 1 }} numberOfLines={1}>
-                          {plantTypes.find((t) => t.id === editedType)?.name || 'Select plant type'}
+                        <Text style={{ color: styles.input.color, flexShrink: 1 }} numberOfLines={1}>
+                          {plantTypes.find((t) => t.id === editedType)?.name || 'Select type'}
                         </Text>
 
-                        <FontAwesome6 name="chevron-down" size={12} color="white" />
+                        <FontAwesome6 name="chevron-down" size={10} color={styles.label.color} />
                       </TouchableOpacity>
 
                       {/* DROPDOWN LIST */}
                       {typeDropdownOpen && (
                         <View
                           style={{
-                            backgroundColor: 'rgba(0,0,0,0.3)',
-                            borderRadius: 12,
-                            marginTop: 6,
-                            maxHeight: 75,
+                            position: 'absolute',
+                            top: '100%',
+                            left: 0,
+                            right: 0,
+                            backgroundColor: 'rgba(0,0,0,0.8)',
+                            borderRadius: 8,
+                            marginTop: 4,
+                            maxHeight: vh * 20, // Increased height
+                            zIndex: 100,
+                            padding: 4
                           }}>
-                          <ScrollView showsVerticalScrollIndicator={false}>
+                          <ScrollView showsVerticalScrollIndicator={true}>
                             {plantTypes.map((type) => (
                               <TouchableOpacity
                                 key={type.id}
-                                style={{ paddingVertical: 10, paddingHorizontal: 12 }}
+                                style={{ paddingVertical: 8, paddingHorizontal: 10 }}
                                 onPress={() => {
                                   setEditedType(type.id);
                                   setTypeDropdownOpen(false);
                                 }}>
-                                <Text style={{ color: 'white' }} numberOfLines={1}>
+                                <Text style={{ color: 'white', fontSize: 12 }} numberOfLines={1}>
                                   {type.name}
                                 </Text>
                               </TouchableOpacity>
@@ -250,23 +259,22 @@ export const PlantCard = React.memo(
                       )}
                     </View>
                   </View>
-
                   <Text style={styles.label}></Text>
 
                   <View style={styles.buttonRow}>
-                    <TouchableOpacity style={styles.input} onPress={handleSave}>
-                      <Text style={styles.saveText}>Save</Text>
+                    <TouchableOpacity style={styles.cancelButton} onPress={() => { playSound('flip'); onActionPress(); }}>
+                      <Text style={styles.cancelButtonText}>Cancel</Text>
                     </TouchableOpacity>
 
-                    <TouchableOpacity style={styles.input} onPress={onActionPress}>
-                      <Text style={styles.saveText}>Cancel</Text>
+                    <TouchableOpacity style={styles.saveButton} onPress={handleSave}>
+                      <Text style={styles.buttonText}>Save</Text>
                     </TouchableOpacity>
                   </View>
                 </View>
               </View>
             </View>
 
-            <TouchableOpacity style={styles.plantCardActionButton} onPress={onActionPress}>
+            <TouchableOpacity style={styles.plantCardActionButton} onPress={() => { playSound('flip'); onActionPress(); }}>
               <FontAwesome6 name="repeat" size={24} color="white" />
             </TouchableOpacity>
           </LinearGradient>

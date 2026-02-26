@@ -1,26 +1,54 @@
 import { View, Text } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Image as ExpoImage } from 'expo-image';
+import Animated, { useSharedValue, useAnimatedStyle, withTiming, interpolateColor } from 'react-native-reanimated';
+import { useEffect } from 'react';
+import { vw } from '~/features/plantlist/styles/plantStyles';
 
 export default function OverviewCard({ latest, health }: any) {
   const { theme } = useUnistyles();
 
   const formattedDate = latest
     ? new Date(latest.created_at).toLocaleString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        day: '2-digit',
-        month: 'short',
-      })
+      hour: '2-digit',
+      minute: '2-digit',
+      day: '2-digit',
+      month: 'short',
+    })
     : '--';
+
+  // State Logic
+  const getHealthState = (h: number | null) => {
+    if (h === null) return { gif: null, color: theme.colors.greyedOut, label: 'No Data' };
+    if (h <= 10) return { gif: require('../../../../assets/animations/dizzy_sprig.gif'), color: '#ef4444', label: 'Critical' };
+    if (h <= 39) return { gif: require('../../../../assets/animations/sad_sprig.gif'), color: '#f97316', label: 'Needs Care' };
+    if (h <= 59) return { gif: require('../../../../assets/animations/impatient_sprig.gif'), color: '#eab308', label: 'Okay' };
+    return { gif: require('../../../../assets/animations/cool_sprig.gif'), color: '#22c55e', label: 'Great' };
+  };
+
+  const { gif, color, label } = getHealthState(health);
+
+  // Animation Styles
+  const animatedBorder = useAnimatedStyle(() => ({
+    borderColor: withTiming(color, { duration: 500 }),
+  }));
+
+  const animatedText = useAnimatedStyle(() => ({
+    color: withTiming(color, { duration: 500 }),
+  }));
 
   return (
     <View style={[styles.card, { backgroundColor: theme.colors.background }]}>
-      {/* LEFT SIDE */}
+      {/* LEFT SIDE: Always Text */}
       <View style={styles.left}>
         <Text style={[styles.title, { color: theme.colors.text }]}>Current health</Text>
 
+        <Animated.Text style={[styles.healthValueLeft, animatedText]}>
+          {health != null ? `${health}%` : '--'}
+        </Animated.Text>
+
         <Text style={[styles.subtitle, { color: theme.colors.greyedOut }]}>
-          {latest ? 'Based on your most recent sensor snapshot' : 'No sensor data yet'}
+          Current Status: <Animated.Text style={[{ fontWeight: 'bold' }, animatedText]}>{label}</Animated.Text>
         </Text>
 
         <Text style={[styles.timestamp, { color: theme.colors.greyedOut }]}>
@@ -28,22 +56,26 @@ export default function OverviewCard({ latest, health }: any) {
         </Text>
       </View>
 
-      {/* HEALTH CIRCLE */}
-      <View
+      {/* RIGHT SIDE: Always GIF Circle */}
+      <Animated.View
         style={[
           styles.circleOuter,
-          {
-            borderColor: theme.colors.primary,
-            backgroundColor: theme.colors.surface,
-          },
+          { backgroundColor: theme.colors.surface },
+          animatedBorder,
         ]}>
         <View style={[styles.circleInner, { backgroundColor: theme.colors.background }]}>
-          <Text style={[styles.healthValue, { color: theme.colors.text }]}>
-            {health != null ? `${health}%` : '--'}
-          </Text>
-          <Text style={[styles.healthLabel, { color: theme.colors.greyedOut }]}>HEALTH</Text>
+          {gif && (
+            <ExpoImage
+              source={gif}
+              style={[
+                styles.sprigCircle,
+                label === 'Critical' && { width: vw * 38, height: vw * 38 } // Make dizzy sprig larger
+              ]}
+              contentFit="contain"
+            />
+          )}
         </View>
-      </View>
+      </Animated.View>
     </View>
   );
 }
@@ -88,31 +120,34 @@ const styles = StyleSheet.create((theme) => ({
 
   /* Circle */
   circleOuter: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
+    width: vw * 26,
+    height: vw * 26,
+    borderRadius: (vw * 26) / 2,
     borderWidth: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
 
   circleInner: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
+    width: vw * 20,
+    height: vw * 20,
+    borderRadius: (vw * 20) / 2,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden', // Clip GIF if needed
   },
 
-  healthValue: {
-    fontSize: 22,
+  /* New Styles for Layout Shift */
+  healthValueLeft: {
+    fontSize: 32,
     fontFamily: theme.fonts.header,
+    marginTop: 4,
+    marginBottom: 0,
   },
 
-  healthLabel: {
-    fontSize: 10,
-    marginTop: 2,
-    letterSpacing: 0.7,
-    fontFamily: theme.fonts.regular,
+  sprigCircle: {
+    width: vw * 34,
+    height: vw * 34,
+    // Adjust positioning to center the sprite perfectly if needed
   },
 }));
